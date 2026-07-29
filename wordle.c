@@ -47,7 +47,7 @@ struct guess {
 
 static inline pattern_t get_pattern(word_t guess, word_t solution) {
   pattern_t res = 0;
-
+  
   int freqs['z'-'a'+1] = {0};
   for (unsigned int i=0; i<5; i++) {
     uint8_t solution_letter = get_letter(solution, i);
@@ -58,7 +58,7 @@ static inline pattern_t get_pattern(word_t guess, word_t solution) {
       assign_pattern(res, i, GREEN);
     }
   }
-
+  
   for (unsigned int i=0; i<5; i++) {
     uint8_t guess_letter = get_letter(guess, i);
     if (is_green(res, i) != 0) {
@@ -69,7 +69,7 @@ static inline pattern_t get_pattern(word_t guess, word_t solution) {
       assign_pattern(res, i, YELLOW);
     }
   }
-
+  
   return res;
 }
 
@@ -103,18 +103,18 @@ static inline word_t *filter_words(word_t *const words, size_t nwords, struct gu
 
 static inline double get_entropy(size_t *cs, size_t N) {
   // we define log(0) = 0 and 0/0 = 0
-
+  
   if (N == 0) return 0.0;
   double logN = log(N);
   double invN = 1.0 / (double)N;
-
+  
   double sum = 0.0;
   for (size_t i=0; i<max_pattern_t; i++) {
     if (cs[i] == 0) continue;
     double logc = log((double)cs[i]);
     sum += ((double)cs[i]) * logc;
   }
-
+  
   return logN - invN * sum;
 }
 
@@ -149,7 +149,7 @@ static void add_solution(struct solution_set *solutions, word_t word, double sco
   }
 }
 
-static void best_guess(struct guess *const guesses, size_t nguesses, word_t *const words, size_t nwords, struct solution_set *solutions) {
+static void best_guess(struct guess *const guesses, size_t nguesses, word_t *const words, size_t nwords, struct solution_set *solutions, bool strict) {
   size_t num_filtered_words;
   word_t *filtered_words = filter_words(words, nwords, guesses, nguesses, &num_filtered_words);
 
@@ -164,7 +164,7 @@ static void best_guess(struct guess *const guesses, size_t nguesses, word_t *con
     solutions->words[0] = filtered_words[0];
     solutions->scores[0] = 0.0;
     solutions->total = 1;
-
+    
     free(filtered_words);
     return;
   }
@@ -179,7 +179,7 @@ static void best_guess(struct guess *const guesses, size_t nguesses, word_t *con
     free(filtered_words);
     return;
   }
-
+  
   size_t *buckets = malloc(sizeof(*buckets)*max_pattern_t);
   if (buckets == NULL) {
     perror("malloc");
@@ -191,10 +191,22 @@ static void best_guess(struct guess *const guesses, size_t nguesses, word_t *con
     solutions->scores[i] = -INFINITY;
   }
 
-  solutions->total = 0;
-  for (size_t i=0; i<nwords; i++) {
-    word_t candidate = words[i];
+  int ncandidates;
+  word_t *candidates;
+  if (strict) {
+    // Candidate must be within filtered words
+    ncandidates = num_filtered_words;
+    candidates = filtered_words;
+  } else {
+    // Candidate can be any word
+    ncandidates = nwords;
+    candidates = words;
+  }
 
+  solutions->total = 0;
+  for (size_t i=0; i<ncandidates; i++) {
+    word_t candidate = candidates[i];
+    
     bool already_guessed = false;
     for (size_t j=0; j<nguesses; j++) {
       if (candidate == guesses[j].word) {
@@ -205,7 +217,7 @@ static void best_guess(struct guess *const guesses, size_t nguesses, word_t *con
     if (already_guessed) {
       continue;
     }
-
+    
     memset(buckets, 0, sizeof(*buckets)*max_pattern_t);
     for (size_t j=0; j<num_filtered_words; j++) {
       pattern_t pattern = get_pattern(candidate, filtered_words[j]);
@@ -215,7 +227,7 @@ static void best_guess(struct guess *const guesses, size_t nguesses, word_t *con
 
     add_solution(solutions, candidate, entropy);
   }
-
+  
   free(buckets);
   free(filtered_words);
 }
@@ -226,13 +238,13 @@ __attribute__((noreturn)) void print_usage_and_exit(const char *name) {
   fprintf(stderr, "Only up to six guesses.\n");
   exit(EXIT_BAD_ARGS);
 }
-
+    
 static word_t validate_word_or_exit(char *const s, const char *program_name) {
   if (strnlen(s, 6) != 5) {
     fprintf(stderr, "Invalid word must be length 5: %.16s\n", s);
     print_usage_and_exit(program_name);
   }
-  return make_word(s);
+  return make_word(s); 
 }
 
 static pattern_t validate_pattern_or_exit(char *const s, const char *program_name) {
@@ -258,7 +270,7 @@ static pattern_t validate_pattern_or_exit(char *const s, const char *program_nam
     }
   }
   return make_pattern(cells[0], cells[1], cells[2], cells[3], cells[4]);
-
+  
 }
 
 static void validate_char(int c) {
@@ -278,18 +290,72 @@ static char fgetc_or_fail(FILE *f) {
   return c;
 }
 
-static word_t *read_words_file(const char *filename, size_t *len_ptr) {
-  size_t cap = 1024;
-  word_t *words = malloc(sizeof(*words) * cap);
+struct arguments {
+  bool strict_mode;
+
+  struct guess guesses[6];
+  size_t nguesses;
+};
+
+static void parse_args(struct arguments *args, int argc, char *argv[]) {
+  if (argc < 1) {
+    exit(EXIT_BAD_ARGS);
+  }
+
+  char *program_name = argv[0];
+
+  int arg = 1;
+  args->strict_mode = false;
+
+  while (arg < argc && argv[arg][0] == '-') {
+    if (strcmp(argv[arg], "--strict") == 0) {
+        args->strict_mode = true;
+    } else if (strcmp(argv[arg], "--") == 0) {
+        arg++;
+        break;
+    } else {
+        fprintf(stderr, "Unknown option: %s\n", argv[arg]);
+        print_usage_and_exit(argv[0]);
+    }
+    arg++;
+  }
+
+  int nargs = argc - arg;
+
+  for (int i=0;; i+=2) {
+    size_t idx = i/2;
+    if (i == nargs) {
+      args->nguesses = idx;
+      break;
+    }
+    if (i + 1 == nargs) {
+      fprintf(stderr, "Unbalanced number of guesses, expecting pairs.\n");
+      print_usage_and_exit(program_name);
+    }
+    if (idx >= 6) {
+      fprintf(stderr, "Too many guesses.\n");
+      print_usage_and_exit(program_name);
+    }
+    
+    args->guesses[idx].word = validate_word_or_exit(argv[arg+i], program_name);
+    args->guesses[idx].pattern = validate_pattern_or_exit(argv[arg+i+1], program_name);
+  }
+}
+
+int main(int argc, char *argv[]) {
+  struct arguments args;
+  parse_args(&args, argc, argv);
+ 
+  size_t cwords = 1024;
+  word_t *words = malloc(sizeof(*words)*cwords);
   if (words == NULL) {
     perror("malloc");
     exit(EXIT_BAD_MALLOC);
   }
-  size_t len = 0;
-
-  FILE *f = fopen(filename, "r");
+  size_t nwords = 0;
+  FILE *f = fopen("valid-wordle-words.txt", "r");
   if (f == NULL) {
-    fprintf(stderr, "Failed to open %s\n", filename);
+    fprintf(stderr, "Failed to open valid-wordle-words.txt\n");
     perror("fopen");
     exit(EXIT_BAD_WORDS_FILE);
   }
@@ -300,75 +366,34 @@ static word_t *read_words_file(const char *filename, size_t *len_ptr) {
       break;
     }
     char cs[5];
-
+    
     validate_char(c);
     cs[0] = c;
     cs[1] = fgetc_or_fail(f);
     cs[2] = fgetc_or_fail(f);
     cs[3] = fgetc_or_fail(f);
     cs[4] = fgetc_or_fail(f);
-
-    if (len >= cap) {
-      cap *= 2;
-      words = realloc(words, sizeof(*words) * cap);
+    
+    if (nwords >= cwords) {
+      cwords *= 2;
+      words = realloc(words, sizeof(*words)*cwords);
       if (words == NULL) {
-        perror("realloc");
-        exit(EXIT_BAD_MALLOC);
+	perror("realloc");
+	exit(EXIT_BAD_MALLOC);
       }
     }
-
-    words[len] = make_word(cs);
-    if (words[len] > make_word("zzzzz")) {
-      fprintf(stderr, "Failed to parse %s\n", filename);
+    
+    words[nwords] = make_word(cs);
+    if (words[nwords] > make_word("zzzzz")) {
+      fprintf(stderr, "Failed to parse valid-wordle-words.txt\n");
       exit(EXIT_BAD_WORDS_FILE);
     }
-    len++;
+    nwords++;
   }
   fclose(f);
-
-  *len_ptr = len;
-  return words;
-}
-
-static size_t parse_arguments(const char *program_name, char *argv[], int argc,
-                              struct guess *guesses, size_t max_guesses) {
-  for (int i=0;; i+=2) {
-    size_t idx = i/2;
-    if (i == argc) {
-      return idx;
-    }
-    if (i + 1 == argc) {
-      fprintf(stderr, "Unbalanced number of guesses, expecting pairs.\n");
-      print_usage_and_exit(program_name);
-    }
-    if (idx >= max_guesses) {
-      fprintf(stderr, "Too many guesses.\n");
-      print_usage_and_exit(program_name);
-    }
-
-    guesses[idx].word = validate_word_or_exit(argv[i], program_name);
-    guesses[idx].pattern = validate_pattern_or_exit(argv[i+1], program_name);
-  }
-}
-
-int main(int argc, char *argv[]) {
-  if (argc < 1) {
-    exit(EXIT_BAD_ARGS);
-  }
-
-  // skip the program name
-  const char *const program_name = argv[0];
-  argv++;
-  argc--;
-
-  struct guess guesses[6];
-  size_t nguesses = parse_arguments(program_name, argv, argc, guesses, 6);
-
-  size_t nwords;
-  word_t *words = read_words_file("valid-wordle-words.txt", &nwords);
-
+  
   struct solution_set solutions;
-  best_guess(guesses, nguesses, words, nwords, &solutions);
+  best_guess(args.guesses, args.nguesses, words, nwords, &solutions, args.strict_mode);
   free(words);
 
   for (int i=0; i<solutions.total; i++) {
@@ -377,182 +402,6 @@ int main(int argc, char *argv[]) {
     solution_str[5] = 0;
     printf("%s %f\n", solution_str, solutions.scores[i]);
   }
-
+  
   return EXIT_OK;
 }
-
-// okay but what are the universal optimal first 3 guesses? (this gets a bit messy)
-
-/* static void */
-/* compute_candidate_scores(word_t *valid_guesses, size_t len_valid_guesses, */
-/*                          word_t *valid_solutions, size_t len_valid_solutions, */
-/*                          double *candidate_scores, size_t *patterns) { */
-/*   for (size_t i = 0; i < len_valid_guesses; i++) { */
-/*     candidate_scores[i] = 0.0; */
-/*   } */
-
-/*   for (size_t i = 0; i < len_valid_guesses; i++) { */
-/*     word_t candidate = valid_guesses[i]; */
-
-/*     memset(patterns, 0, sizeof(*patterns)*max_pattern_t); */
-/*     for (size_t j = 0; j < len_valid_solutions; j++) { */
-/*       word_t solution = valid_solutions[j]; */
-/*       pattern_t pattern = get_pattern(candidate, solution); */
-/*       patterns[pattern]++; */
-/*     } */
-/*     double entropy = get_entropy(patterns, len_valid_solutions); */
-
-/*     candidate_scores[i] = entropy; */
-/*   } */
-/* } */
-
-/* static double find_best_candidate(double *candidate_scores, word_t *valid_guesses, size_t len_valid_guesses, char *word_str, word_t *best_word) { */
-/*   double best_score = -INFINITY; */
-/*   word_t best_candidate = 0; */
-/*   for (size_t i = 0; i < len_valid_guesses; i++) { */
-/*     word_t candidate = valid_guesses[i]; */
-/*     double score = candidate_scores[i]; */
-/*     if (score > best_score) { */
-/*       best_candidate = candidate; */
-/*       best_score = score; */
-/*     } */
-/*   } */
-
-/*   decode_word(best_candidate, word_str); */
-/*   word_str[5] = 0; */
-/*   *best_word = best_candidate; */
-/*   return best_score; */
-/* } */
-
-/* #include <time.h> */
-
-/* static inline struct timespec now(void) { */
-/*     struct timespec t; */
-/*     clock_gettime(CLOCK_MONOTONIC, &t); */
-/*     return t; */
-/* } */
-
-/* // Returns elapsed seconds as double */
-/* static inline double elapsed(struct timespec start, struct timespec end) { */
-/*     return (end.tv_sec - start.tv_sec) + */
-/*            (end.tv_nsec - start.tv_nsec) / 1e9; */
-/* } */
-
-/* int main(void) { */
-/*   size_t len_valid_guesses; */
-/*   word_t *valid_guesses = read_words_file("valid-wordle-words.txt", &len_valid_guesses); */
-
-/*   size_t len_valid_solutions; */
-/*   word_t *valid_solutions = read_words_file("valid-wordle-solutions.txt", &len_valid_solutions); */
-
-/*   double *candidate_scores = malloc(sizeof(*candidate_scores) * len_valid_guesses); */
-/*   if (candidate_scores == NULL) { */
-/*     perror("malloc"); */
-/*     exit(EXIT_BAD_MALLOC); */
-/*   } */
-
-/*   size_t *patterns = malloc(sizeof(*patterns) * max_pattern_t); */
-/*   if (patterns == NULL) { */
-/*     perror("malloc"); */
-/*     exit(EXIT_BAD_MALLOC); */
-/*   } */
-
-/*   char word_str[6]; */
-
-/*   struct timespec t0, t1; */
-
-/*   t0 = now(); */
-/*   compute_candidate_scores(valid_guesses, len_valid_guesses, valid_solutions, */
-/*                            len_valid_solutions, candidate_scores, patterns); */
-/*   word_t best_word; */
-/*   double best_score = find_best_candidate( */
-/*       candidate_scores, valid_guesses, len_valid_guesses, word_str, &best_word); */
-/*   t1 = now(); */
-
-/*   printf("Best first guess: %s (%f) in %f seconds\n", word_str, best_score, elapsed(t0, t1)); */
-
-/*   for (size_t i = 0; i < len_valid_guesses; i++) { */
-/*     candidate_scores[i] = 0.0; */
-/*   } */
-
-/*   double *temp_candidate_scores = */
-/*       malloc(sizeof(*candidate_scores) * len_valid_guesses); */
-
-/*   t0 = now(); */
-/*   for (pattern_t pattern = 0; pattern < max_pattern_t; pattern++) { */
-/*     struct guess guess; */
-/*     guess.word = best_word; */
-/*     guess.pattern = pattern; */
-
-/*     size_t len_filtered_valid_solutions; */
-/*     word_t *filtered_valid_solutions = */
-/*         filter_words(valid_solutions, len_valid_solutions, &guess, 1, */
-/*                      &len_filtered_valid_solutions); */
-
-
-/*     compute_candidate_scores( */
-/*         valid_guesses, len_valid_guesses, filtered_valid_solutions, */
-/*         len_filtered_valid_solutions, temp_candidate_scores, patterns); */
-/*     for (size_t i = 0; i < len_valid_guesses; i++) { */
-/*       candidate_scores[i] += temp_candidate_scores[i] * (double)len_filtered_valid_solutions; */
-/*     } */
-
-/*     free(filtered_valid_solutions); */
-/*   } */
-
-/*   word_t best_second_word; */
-/*   double best_second_score = */
-/*       find_best_candidate(candidate_scores, valid_guesses, len_valid_guesses, */
-/*                           word_str, &best_second_word); */
-/*   t1 = now(); */
-
-/*   printf("Best second guess: %s (%f) in %f seconds\n", word_str, best_second_score, elapsed(t0, t1)); */
-
-/*   for (size_t i = 0; i < len_valid_guesses; i++) { */
-/*     candidate_scores[i] = 0.0; */
-/*   } */
-
-/*   t0 = now(); */
-/*   for (pattern_t pattern_first = 0; pattern_first < max_pattern_t; */
-/*        pattern_first++) { */
-/*     for (pattern_t pattern_second = 0; pattern_second < max_pattern_t; */
-/*          pattern_second++) { */
-/*       struct guess guesses[2]; */
-/*       guesses[0].word = best_word; */
-/*       guesses[0].pattern = pattern_first; */
-/*       guesses[1].word = best_second_word; */
-/*       guesses[1].pattern = pattern_second; */
-
-/*       size_t len_filtered_valid_solutions; */
-/*       word_t *filtered_valid_solutions = */
-/*         filter_words(valid_solutions, len_valid_solutions, guesses, 2, */
-/*                      &len_filtered_valid_solutions); */
-/*       if (len_filtered_valid_solutions == 0) { */
-/*         free(filtered_valid_solutions); */
-/*         continue; */
-/*       } */
-
-/*       compute_candidate_scores(valid_guesses, len_valid_guesses, filtered_valid_solutions, len_filtered_valid_solutions, temp_candidate_scores, patterns); */
-/*     for (size_t i = 0; i < len_valid_guesses; i++) { */
-/*       candidate_scores[i] += temp_candidate_scores[i] * (double)len_filtered_valid_solutions; */
-/*     } */
-
-/*       free(filtered_valid_solutions); */
-/*     } */
-/*   } */
-
-/*   word_t best_third_word; */
-/*   double best_third_score = */
-/*       find_best_candidate(candidate_scores, valid_guesses, len_valid_guesses, */
-/*                           word_str, &best_third_word); */
-/*   t1 = now(); */
-
-/*   printf("Best third guess: %s (%f) in %f seconds\n", word_str, best_third_score, elapsed(t0, t1)); */
-
-/*   free(temp_candidate_scores); */
-/*   free(patterns); */
-/*   free(candidate_scores); */
-/*   free(valid_guesses); */
-/*   free(valid_solutions); */
-/*   return EXIT_OK; */
-/* } */
